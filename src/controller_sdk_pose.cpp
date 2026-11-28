@@ -275,7 +275,7 @@ struct Lease {
     }
     ~Lease() { munmap(memory,bytes); close(fd); --live_leases; }
 };
-struct Client { int fd{-1}; u64 sequence{}; unsigned type{}; };
+struct Client { int fd{-1}; u64 sequence{}; unsigned type{}; bool omit_long_requested{}; };
 
 class Worker {
 public:
@@ -407,7 +407,7 @@ public:
     }
     void frame(const a081_controller_frame_input &f,int fd,int radio_fd)
     {
-        auto lease=std::make_shared<Lease>(fd);
+        auto lease = fd >= 0 ? std::make_shared<Lease>(fd) : nullptr;
         const auto a=anchor();
         a081::stock::camera::StockY8Time stock_time{};
         const bool exposure_valid=f.ctrl_exposure_ns<=1000000000ULL &&
@@ -419,15 +419,19 @@ public:
             f.ctrl_control_applied_boottime_ns && f.ctrl_control_applied_boottime_ns<f.ctrl_sof_boottime_ns;
         if (!phase_valid || !exposure_valid || !fresh(f.ctrl_exposure_start_boottime_ns,a.boot) ||
             (f.flags & ~A081_CONTROLLER_FRAME_RAW_QVR_POSE)!=expected_flags || f.view_width!=640 || f.height!=480 || f.stride_bytes!=1280 ||
-            f.mosaic_bytes[0]!=614400 || f.mosaic_bytes[1]!=614400 ||
+            (lease && (f.mosaic_bytes[0]!=614400 || f.mosaic_bytes[1]!=614400)) ||
+            (!lease && (f.ctrl_exposure_phase!=2 || !snapshot_directory_.empty() ||
+                        f.mosaic_bytes[0] || f.mosaic_bytes[1] || f.mosaic_offsets[0] || f.mosaic_offsets[1])) ||
             !fresh(f.ctrl_sof_boottime_ns,a.boot) || !fresh(f.tracking_sof_boottime_ns,a.boot) ||
             (f.ctrl_sof_boottime_ns>f.tracking_sof_boottime_ns ? f.ctrl_sof_boottime_ns-f.tracking_sof_boottime_ns :
              f.tracking_sof_boottime_ns-f.ctrl_sof_boottime_ns)>=5*ms ||
-            live_leases>8) {
+            (lease && live_leases>8)) {
             event("controller_frame_reject","metadata_or_capacity");return;
         }
-        for (unsigned i=0;i<2;++i)
-            require(u64(f.mosaic_offsets[i])+f.mosaic_bytes[i]<=lease->bytes,"mosaic outside memfd");
+        if (lease) {
+            for (unsigned i=0;i<2;++i)
+                require(u64(f.mosaic_offsets[i])+f.mosaic_bytes[i]<=lease->bytes,"mosaic outside memfd");
+        }
         // Native history chooses the real record nearest the exposure query.
         // Its measured epoch remains in the input for diagnostics. As in the
         // original Controller JNI, SDK HMD input uses the camera query epoch;
@@ -446,7 +450,7 @@ public:
         }
         const unsigned phase=f.ctrl_exposure_phase;
         if (phase==2) {
-            if (hmd_valid && snapshot_reference_hand_<2 && !snapshot_reference_saved_ &&
+            if (lease && hmd_valid && snapshot_reference_hand_<2 && !snapshot_reference_saved_ &&
                 fresh(hands[snapshot_reference_hand_].last_imu,a.boot) &&
                 fresh(hands[snapshot_reference_hand_].last_clock,a.boot))
                 snapshot(f,static_cast<const uint8_t *>(lease->memory),snapshot_reference_hand_,a.boot,false);
@@ -736,11 +740,17 @@ int main(int argc,char **argv)
                     (!c.type || c.type==h->type);
                 if (valid && h->type==A081_CONTROLLER_INPUT_RADIO && count==88 && !nfds) {
                     c.sequence=h->sequence;c.type=h->type;worker.radio(*reinterpret_cast<const a081_controller_radio_input *>(bytes.data()));
-                } else if (valid && h->type==A081_CONTROLLER_INPUT_FRAME && count==ssize_t(sizeof(a081_controller_frame_input)) && nfds==1) {
+                } else if (valid && h->type==A081_CONTROLLER_INPUT_FRAME && count==ssize_t(sizeof(a081_controller_frame_input)) &&
+                           (nfds==1 || (!nfds && c.omit_long_requested))) {
                     c.sequence=h->sequence;c.type=h->type;int radio_fd=-1;
                     for(auto &peer:clients)if(peer.type==A081_CONTROLLER_INPUT_RADIO)radio_fd=peer.fd;
                     int image_fd=fds[0];fds[0]=-1;
                     worker.frame(*reinterpret_cast<const a081_controller_frame_input *>(bytes.data()),image_fd,radio_fd);
+                    if (!snapshot_directory && !c.omit_long_requested) {
+                        const a081_controller_input_header request{A081_CONTROLLER_INPUT_MAGIC,A081_CONTROLLER_INPUT_VERSION,
+                            sizeof(a081_controller_input_header),A081_CONTROLLER_OUTPUT_OMIT_LONG_MOSAICS,1,now(CLOCK_MONOTONIC)};
+                        c.omit_long_requested = send(c.fd,&request,sizeof(request),MSG_DONTWAIT|MSG_NOSIGNAL)==sizeof(request);
+                    }
                 } else {
                     if(count!=0)std::printf("{\"kind\":\"controller_input_reject\",\"count\":%d,\"errno\":%d,\"msg_flags\":%d,\"fds\":%u,\"magic\":%u,\"version\":%u,\"bytes\":%u,\"type\":%u,\"previous_type\":%u,\"sequence\":%llu,\"previous_sequence\":%llu,\"sent_monotonic_ns\":%llu,\"received_monotonic_ns\":%llu,\"header_age_ns\":%lld,\"header_valid\":%s}\n",
                         int(count),receive_error,msg.msg_flags,nfds,h->magic,h->version,h->bytes,h->type,c.type,

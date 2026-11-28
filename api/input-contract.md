@@ -122,3 +122,5 @@ SHA-256：SDK `7008b975aa23b92a2cc9a43278b626d44512fbce597e92858e18f13b4609fe6a`
 复用 `build/xr-rea-analysis/controller/` 的成功 REA 记录：`jni-entrypoints.json` / `ev_94f6f5fbc1d8acb52a1d9c9d1a38e523a4f68e6296b2e25925a17eb5205d7e66`；`serial-packets-verified.json` / `ev_218e54e528f8293c4df429eaf2e05f4a5362ff3a5370798c41b23e8bd49e0508`；`serial-flow.json` / `ev_561b24c3d811ec47924a763e59d4fd54a774bc2ef28cb0a7f8585cb834853c1b`；`jni-callbacks.json` / `ev_d90cbca2883db2240ee46d2b4dc8739fcd747be8e58026ed8507e68b0f6eb85e` 中右回调成功。
 
 QVR 结构字段命名辅助来源是本地 Snapdragon XR SDK 4.0.6 的 `3rdParty/qvr/inc/QVRCameraClient.h`；目标实际偏移/参数以 JNI 调用指令核对。验证只做新 header 的 NDK ARM32 严格语法编译和证据/既有包摘要检查，没有运行目标代码。
+
+普通会话的控制器 worker 在相机连接上显式请求省略长曝光图像。随后的 phase 2 仍逐帧传递原始 SOF、曝光和历史头姿，图像大小与偏移为零且无文件描述符。短曝光始终携带完整密封图像。诊断快照会话和手势订阅继续接收完整图像；重新连接时从完整图像开始。

@@ -1,3 +1,9 @@
+xr-controller-tracking (0.1.9) unstable; urgency=medium
+
+  * Receive long-exposure metadata without image copies outside snapshot sessions.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 02:55:45 +0800
+
 xr-controller-tracking (0.1.8) unstable; urgency=medium
 
   * Preserve the measured camera clock bracket without an unsupported 5us
