@@ -267,13 +267,25 @@ struct Lease {
         if (seals<0 || (seals&(F_SEAL_WRITE|F_SEAL_GROW|F_SEAL_SHRINK))!=(F_SEAL_WRITE|F_SEAL_GROW|F_SEAL_SHRINK)) {
             close(fd); throw std::runtime_error("camera memfd not immutable");
         }
-        // The stock SDK writes into its image input. Private COW preserves the
-        // sealed source frame while providing the SDK's writable buffer contract.
-        bytes=size_t(st.st_size); memory=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE,fd,0);
-        if (memory==MAP_FAILED) { close(fd); throw std::runtime_error("camera mmap"); }
+        bytes=size_t(st.st_size);
         ++live_leases;
     }
-    ~Lease() { munmap(memory,bytes); close(fd); --live_leases; }
+    uint8_t *pixels()
+    {
+        // The stock SDK writes into its image input. Private COW preserves the
+        // sealed source frame while providing the SDK's writable buffer contract.
+        if (memory==MAP_FAILED) {
+            memory=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE,fd,0);
+            if (memory==MAP_FAILED) throw std::runtime_error("camera mmap");
+        }
+        return static_cast<uint8_t *>(memory);
+    }
+    ~Lease()
+    {
+        if (memory!=MAP_FAILED) munmap(memory,bytes);
+        close(fd);
+        --live_leases;
+    }
 };
 struct Client { int fd{-1}; u64 sequence{}; unsigned type{}; bool omit_long_requested{}; };
 
@@ -312,10 +324,9 @@ public:
         }
         if(type==A081_CONTROLLER_INPUT_RADIO)last_transport=0;
     }
-    void radio(const a081_controller_radio_input &r)
+    void radio(const a081_controller_radio_input &r,u64 received_at)
     {
-        const auto a=anchor();
-        if (!fresh(r.completion_monotonic_ns,a.mono,33*ms) || r.irq_monotonic_ns>r.completion_monotonic_ns || r.reserved) {
+        if (!fresh(r.completion_monotonic_ns,received_at,33*ms) || r.irq_monotonic_ns>r.completion_monotonic_ns || r.reserved) {
             event("controller_radio_reject","transport_not_live");return;
         }
         // Every real SPI slice reaches this endpoint, including empty slots.
@@ -356,6 +367,7 @@ public:
             return;
         }
         if (p.type!=7 || !h.controls.pattern_known) return;
+        const auto a=anchor();
         if(h.last_radio && !fresh(h.last_radio,a.mono) && !h.stale) {
             invalidate(p.hand,"imu_receipt_expired");h.stale=true;
         }
@@ -453,7 +465,7 @@ public:
             if (lease && hmd_valid && snapshot_reference_hand_<2 && !snapshot_reference_saved_ &&
                 fresh(hands[snapshot_reference_hand_].last_imu,a.boot) &&
                 fresh(hands[snapshot_reference_hand_].last_clock,a.boot))
-                snapshot(f,static_cast<const uint8_t *>(lease->memory),snapshot_reference_hand_,a.boot,false);
+                snapshot(f,lease->pixels(),snapshot_reference_hand_,a.boot,false);
             return;
         }
         const unsigned side=phase==0 ? 1:0;
@@ -481,7 +493,7 @@ public:
             (f.stock_hand_state[side] && f.stock_hand_state[side]!=h.state)) {
             timestamp_request();return;
         }
-        auto *base=static_cast<uint8_t *>(lease->memory);
+        auto *base=lease->pixels();
         a081_controller::BufferVector tracking{base+f.mosaic_offsets[0],base+f.mosaic_offsets[0]+f.view_width};
         a081_controller::BufferVector ctrl{base+f.mosaic_offsets[1],base+f.mosaic_offsets[1]+f.view_width};
         a081_controller::BufferVector tokens{lease.get()};
@@ -709,7 +721,12 @@ int main(int argc,char **argv)
         while (!stopping && (!seconds || now(CLOCK_MONOTONIC)<deadline)) {
             pollfd pfds[5]{{server,POLLIN,0}};
             for (unsigned i=0;i<4;++i) pfds[i+1]={clients[i].fd,POLLIN,0};
-            const int ready=poll(pfds,5,2);if (ready<0 && errno==EINTR)continue;require(ready>=0,"poll");
+            const auto wait_until=seconds ? std::min(next_pose,deadline) : next_pose;
+            const auto mono=now(CLOCK_MONOTONIC);
+            const timespec timeout{0,wait_until>mono ? long(wait_until-mono) : 0L};
+            const int ready=ppoll(pfds,5,&timeout,nullptr);
+            if (ready<0 && errno==EINTR) continue;
+            require(ready>=0,"ppoll");
             if (pfds[0].revents&POLLIN) {
                 int fd=accept4(server,nullptr,nullptr,SOCK_CLOEXEC|SOCK_NONBLOCK);
                 if (fd>=0) {
@@ -739,7 +756,7 @@ int main(int argc,char **argv)
                     h->version==A081_CONTROLLER_INPUT_VERSION && h->bytes==uint32_t(count) && h->sequence>c.sequence && fresh(h->sent_monotonic_ns,received_at) &&
                     (!c.type || c.type==h->type);
                 if (valid && h->type==A081_CONTROLLER_INPUT_RADIO && count==88 && !nfds) {
-                    c.sequence=h->sequence;c.type=h->type;worker.radio(*reinterpret_cast<const a081_controller_radio_input *>(bytes.data()));
+                    c.sequence=h->sequence;c.type=h->type;worker.radio(*reinterpret_cast<const a081_controller_radio_input *>(bytes.data()),received_at);
                 } else if (valid && h->type==A081_CONTROLLER_INPUT_FRAME && count==ssize_t(sizeof(a081_controller_frame_input)) &&
                            (nfds==1 || (!nfds && c.omit_long_requested))) {
                     c.sequence=h->sequence;c.type=h->type;int radio_fd=-1;

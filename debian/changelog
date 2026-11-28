@@ -1,3 +1,10 @@
+xr-controller-tracking (0.1.10) unstable; urgency=medium
+
+  * Wait for input or the pose deadline and sample both clocks only for IMU input.
+  * Map camera pixels on first optical or snapshot use.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 03:17:11 +0800
+
 xr-controller-tracking (0.1.9) unstable; urgency=medium
 
   * Receive long-exposure metadata without image copies outside snapshot sessions.
