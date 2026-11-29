@@ -1,3 +1,9 @@
+xr-controller-tracking (0.1.12) unstable; urgency=medium
+
+  * Stop requesting short exposures on radio sleep or expiry.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 11:12:58 +0800
+
 xr-controller-tracking (0.1.11) unstable; urgency=medium
 
   * Request camera pixels only for enabled controller sides.

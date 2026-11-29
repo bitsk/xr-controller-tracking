@@ -249,7 +249,7 @@ struct Sdk {
 };
 struct Hand {
     a081_controller_controls controls{};
-    u64 last_radio{}, last_clock{}, last_imu{}, last_image{}, last_hmd{};
+    u64 enable_receipt{}, last_radio{}, last_clock{}, last_imu{}, last_image{}, last_hmd{};
     unsigned state{};
     u64 accepted_imu{}, rejected_imu{}, images{}, image_attempts{}, epoch_images{}, epoch{}, epoch_start_boot{};
     bool stale{true};
@@ -319,7 +319,7 @@ public:
             invalidate(side,type==A081_CONTROLLER_INPUT_RADIO?"radio_source_closed":"camera_source_closed");
             if(type==A081_CONTROLLER_INPUT_RADIO) {
                 hands[side].controls={};hands[side].state=0;hands[side].last_radio=0;
-                hands[side].stale=true;
+                hands[side].stale=true;hands[side].enable_receipt=0;
             }
         }
         if(type==A081_CONTROLLER_INPUT_RADIO)last_transport=0;
@@ -361,6 +361,8 @@ public:
                 h.controls.head_power_state=previous.head_power_state;
                 h.controls.stock_enable=previous.stock_enable;
             }
+            if (h.controls.stock_enable && !previous.stock_enable)
+                h.enable_receipt = r.completion_monotonic_ns;
             std::printf("{\"kind\":\"controller_pattern\",\"hand\":%u,\"head_version\":[%u,%u,%u],\"head_power\":%u,\"gzll_raw\":%u,\"link_present\":%s,\"tracking_enabled\":%s,\"ctrl_state\":%u}\n",
                 unsigned(p.hand),p.payload[24],p.payload[23],p.payload[22],h.controls.head_power_state,
                 h.controls.gzll_raw_state,linked(h)?"true":"false",h.controls.stock_enable?"true":"false",h.state);
@@ -417,13 +419,20 @@ public:
         if (rc==0) { h.last_clock=t;h.last_imu=t; ++h.accepted_imu; }
         else event("controller_imu_reject","SDK_return_nonzero",p.hand);
     }
-    unsigned mosaic_demand() const
+    unsigned mosaic_demand(u64 mono) const
     {
         if (!snapshot_directory_.empty()) return A081_CONTROLLER_ALL_MOSAICS;
-        // Stock enable is available before the first accepted IMU. Request
-        // pixels as soon as the radio announces a potentially tracking hand.
-        return (hands[1].controls.stock_enable ? 1u : 0u) |
-               (hands[0].controls.stock_enable ? 2u : 0u);
+        unsigned mask = 0;
+        for (unsigned side = 0; side < 2; ++side) {
+            const auto &h = hands[side];
+            // A new radio enable can lead the first type-7 report. Keep
+            // that warm-up within the existing transport freshness window.
+            const bool starting = fresh(h.enable_receipt, mono);
+            const bool awake = h.state == 5 && fresh(h.last_radio, mono);
+            if (h.controls.stock_enable && h.state != 7 && (starting || awake))
+                mask |= 1u << (1u - side);
+        }
+        return mask;
     }
     void frame(const a081_controller_frame_input &f,int fd,int radio_fd)
     {
@@ -783,7 +792,8 @@ int main(int argc,char **argv)
                 }
                 for(int fd:fds)if(fd>=0)close(fd);
             }
-            const auto mask = worker.mosaic_demand();
+            const auto t=now(CLOCK_MONOTONIC);
+            const auto mask = worker.mosaic_demand(t);
             for (auto &client : clients) {
                 if (client.type != A081_CONTROLLER_INPUT_FRAME || client.phase_mask == mask) continue;
                 const a081_controller_mosaic_demand demand{
@@ -794,7 +804,6 @@ int main(int argc,char **argv)
                     client.metadata_requested = true;
                 }
             }
-            const auto t=now(CLOCK_MONOTONIC);
             if(t>=next_pose){worker.poses();next_pose=t+20*ms;}
         }
         worker.source_closed(A081_CONTROLLER_INPUT_RADIO);
