@@ -1,3 +1,9 @@
+xr-controller-tracking (0.1.11) unstable; urgency=medium
+
+  * Request camera pixels only for enabled controller sides.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 10:59:48 +0800
+
 xr-controller-tracking (0.1.10) unstable; urgency=medium
 
   * Wait for input or the pose deadline and sample both clocks only for IMU input.

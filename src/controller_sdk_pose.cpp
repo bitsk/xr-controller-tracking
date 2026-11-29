@@ -287,7 +287,7 @@ struct Lease {
         --live_leases;
     }
 };
-struct Client { int fd{-1}; u64 sequence{}; unsigned type{}; bool omit_long_requested{}; };
+struct Client { int fd{-1}; u64 sequence{}; unsigned type{}; unsigned phase_mask{A081_CONTROLLER_ALL_MOSAICS}; bool metadata_requested{}; };
 
 class Worker {
 public:
@@ -417,6 +417,14 @@ public:
         if (rc==0) { h.last_clock=t;h.last_imu=t; ++h.accepted_imu; }
         else event("controller_imu_reject","SDK_return_nonzero",p.hand);
     }
+    unsigned mosaic_demand() const
+    {
+        if (!snapshot_directory_.empty()) return A081_CONTROLLER_ALL_MOSAICS;
+        // Stock enable is available before the first accepted IMU. Request
+        // pixels as soon as the radio announces a potentially tracking hand.
+        return (hands[1].controls.stock_enable ? 1u : 0u) |
+               (hands[0].controls.stock_enable ? 2u : 0u);
+    }
     void frame(const a081_controller_frame_input &f,int fd,int radio_fd)
     {
         auto lease = fd >= 0 ? std::make_shared<Lease>(fd) : nullptr;
@@ -432,7 +440,7 @@ public:
         if (!phase_valid || !exposure_valid || !fresh(f.ctrl_exposure_start_boottime_ns,a.boot) ||
             (f.flags & ~A081_CONTROLLER_FRAME_RAW_QVR_POSE)!=expected_flags || f.view_width!=640 || f.height!=480 || f.stride_bytes!=1280 ||
             (lease && (f.mosaic_bytes[0]!=614400 || f.mosaic_bytes[1]!=614400)) ||
-            (!lease && (f.ctrl_exposure_phase!=2 || !snapshot_directory_.empty() ||
+            (!lease && (!snapshot_directory_.empty() ||
                         f.mosaic_bytes[0] || f.mosaic_bytes[1] || f.mosaic_offsets[0] || f.mosaic_offsets[1])) ||
             !fresh(f.ctrl_sof_boottime_ns,a.boot) || !fresh(f.tracking_sof_boottime_ns,a.boot) ||
             (f.ctrl_sof_boottime_ns>f.tracking_sof_boottime_ns ? f.ctrl_sof_boottime_ns-f.tracking_sof_boottime_ns :
@@ -489,7 +497,8 @@ public:
                 event("controller_frame_reject","no_valid_head_pose_clock_only",side);
             return;
         }
-        if (!h.controls.stock_enable || h.state!=5 || !fresh(h.last_radio,a.mono) ||
+        // Metadata sent before a wake request arrived can still be in flight.
+        if (!lease || !h.controls.stock_enable || h.state!=5 || !fresh(h.last_radio,a.mono) ||
             (f.stock_hand_state[side] && f.stock_hand_state[side]!=h.state)) {
             timestamp_request();return;
         }
@@ -758,16 +767,11 @@ int main(int argc,char **argv)
                 if (valid && h->type==A081_CONTROLLER_INPUT_RADIO && count==88 && !nfds) {
                     c.sequence=h->sequence;c.type=h->type;worker.radio(*reinterpret_cast<const a081_controller_radio_input *>(bytes.data()),received_at);
                 } else if (valid && h->type==A081_CONTROLLER_INPUT_FRAME && count==ssize_t(sizeof(a081_controller_frame_input)) &&
-                           (nfds==1 || (!nfds && c.omit_long_requested))) {
+                           (nfds==1 || (!nfds && c.metadata_requested))) {
                     c.sequence=h->sequence;c.type=h->type;int radio_fd=-1;
                     for(auto &peer:clients)if(peer.type==A081_CONTROLLER_INPUT_RADIO)radio_fd=peer.fd;
                     int image_fd=fds[0];fds[0]=-1;
                     worker.frame(*reinterpret_cast<const a081_controller_frame_input *>(bytes.data()),image_fd,radio_fd);
-                    if (!snapshot_directory && !c.omit_long_requested) {
-                        const a081_controller_input_header request{A081_CONTROLLER_INPUT_MAGIC,A081_CONTROLLER_INPUT_VERSION,
-                            sizeof(a081_controller_input_header),A081_CONTROLLER_OUTPUT_OMIT_LONG_MOSAICS,1,now(CLOCK_MONOTONIC)};
-                        c.omit_long_requested = send(c.fd,&request,sizeof(request),MSG_DONTWAIT|MSG_NOSIGNAL)==sizeof(request);
-                    }
                 } else {
                     if(count!=0)std::printf("{\"kind\":\"controller_input_reject\",\"count\":%d,\"errno\":%d,\"msg_flags\":%d,\"fds\":%u,\"magic\":%u,\"version\":%u,\"bytes\":%u,\"type\":%u,\"previous_type\":%u,\"sequence\":%llu,\"previous_sequence\":%llu,\"sent_monotonic_ns\":%llu,\"received_monotonic_ns\":%llu,\"header_age_ns\":%lld,\"header_valid\":%s}\n",
                         int(count),receive_error,msg.msg_flags,nfds,h->magic,h->version,h->bytes,h->type,c.type,
@@ -778,6 +782,17 @@ int main(int argc,char **argv)
                     close(c.fd);c={};event("controller_input_closed",count==0?"source_eof":"invalid_packet");
                 }
                 for(int fd:fds)if(fd>=0)close(fd);
+            }
+            const auto mask = worker.mosaic_demand();
+            for (auto &client : clients) {
+                if (client.type != A081_CONTROLLER_INPUT_FRAME || client.phase_mask == mask) continue;
+                const a081_controller_mosaic_demand demand{
+                    {A081_CONTROLLER_INPUT_MAGIC, A081_CONTROLLER_INPUT_VERSION, sizeof(demand),
+                     A081_CONTROLLER_OUTPUT_MOSAIC_DEMAND, 0, now(CLOCK_MONOTONIC)}, mask, 0};
+                if (send(client.fd, &demand, sizeof(demand), MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof(demand)) {
+                    client.phase_mask = mask;
+                    client.metadata_requested = true;
+                }
             }
             const auto t=now(CLOCK_MONOTONIC);
             if(t>=next_pose){worker.poses();next_pose=t+20*ms;}
