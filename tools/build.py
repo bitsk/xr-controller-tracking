@@ -9,12 +9,14 @@ if a.output.exists():p.error('Choose a new output directory')
 tools=a.ndk/'toolchains/llvm/prebuilt/linux-x86_64/bin';cc=tools/'armv7a-linux-androideabi28-clang++'
 if not cc.is_file() or not a.stock_cpp.is_file():p.error('Need the NDK compiler and stock ARM32 libc++_shared.so')
 a.output.mkdir(parents=True);commands=[]
+dependencies=a.output/'dependencies'
+dependencies.mkdir()
 for src,name in [('controller_sdk_pose.cpp','controller-sdk-pose'),('controller_sdk_imu.c','controller-sdk-imu'),('controller_sdk_probe.c','controller-sdk-probe')]:
  compiler=cc if src.endswith('.cpp') else tools/'armv7a-linux-androideabi28-clang'
  prefixes=[(Path.cwd(),'/build'),(r.parent,'/usr/src'),(a.ndk,'/opt/android-ndk'),(r,'/usr/src/xr-controller-tracking'),(a.device,'/usr/src/xr-device-io')]
  args=[str(compiler),'-fdebug-compilation-dir','/build',*[flag+str(src)+'='+dest for src,dest in prefixes for flag in ['-fdebug-prefix-map=']],'-O2','-g0','-Wall','-Wextra','-fPIE','-pie','-I'+str(r/'include'),'-I'+str(device_include),str(r/'src'/src)]
  if src.endswith('.cpp'):args+=['-std=c++17','-nostdlib++',str(a.stock_cpp)]
- args+=['-ldl','-o',str(a.output/name)];subprocess.run(args,check=True);commands.append(args)
+ args+=['-MMD','-MF',str(dependencies/(name+'.o.d')),'-ldl','-o',str(a.output/name)];subprocess.run(args,check=True);commands.append(args)
 rpc=a.hexagonrpc_source
 client=sorted((rpc/'libhexagonrpc').rglob('*.c'))
 daemon=[rpc/'hexagonrpcd'/name for name in ['apps_mem.c','apps_std.c','interface/adsp_default_listener.c','interface/adsp_listener.c','interface/apps_mem.c','interface/apps_std.c','hexagonfs.c','hexagonfs_mapped.c','hexagonfs_plat_subtype_name.c','hexagonfs_virt_dir.c','iobuffer.c','listener.c','localctl.c','rpcd_builder.c']]
@@ -22,7 +24,7 @@ if not (rpc/'include/libhexagonrpc/error.h').is_file():p.error('Install xr-hexag
 for src,name in [('cdsprpc-mainline.c','libcdsprpc.so'),('snpe-runtime-override.c','liba081-snpe-runtime.so')]:
  args=[str(tools/'armv7a-linux-androideabi28-clang'),*[flag+str(src)+'='+dest for src,dest in prefixes+[(rpc,'/usr/src/xr-hexagonrpc')] for flag in ['-fdebug-prefix-map=']],'-O2','-fPIC','-shared','-Wl,-z,defs','-I'+str(r/'include'),'-I'+str(rpc/'include'),'-I'+str(rpc/'hexagonrpcd'),'-I'+str(a.kernel_uapi),str(r/'src'/src)]
  if src=='cdsprpc-mainline.c':args += [str(q) for q in client+daemon]
- args+=['-ldl','-o',str(a.output/name)]
+ args+=['-MMD','-MF',str(dependencies/(name+'.o.d')),'-ldl','-o',str(a.output/name)]
  subprocess.run(args,check=True);commands.append(args)
 log_source=r/'src/sdk-log-capture.cpp'
 args=[str(cc),'-std=c++17','-O2','-g0','-fPIC','-shared','-fno-exceptions','-fno-rtti','-nostdlib++','-Wl,-z,relro,-z,now','-Wl,--no-undefined','-Wl,-soname,liba081-sdk-log.so','-DA081_LOG_SOURCE_SHA="'+hashlib.sha256(log_source.read_bytes()).hexdigest()+'"',str(log_source),'-Wl,--no-as-needed','-llog','-Wl,--as-needed','-ldl','-o',str(a.output/'liba081-sdk-log.so')]
