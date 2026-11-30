@@ -146,7 +146,8 @@ void require(bool ok, const char *reason)
 }
 void event(const char *kind, const char *reason, unsigned hand = 2)
 {
-    std::printf("{\"kind\":\"%s\",\"reason\":\"%s\",\"hand\":%u}\n", kind, reason, hand);
+    std::printf("{\"kind\":\"%s\",\"reason\":\"%s\",\"hand\":%u,\"monotonic_ns\":%llu}\n",
+                kind, reason, hand, (unsigned long long)now(CLOCK_MONOTONIC));
 }
 template <size_t N> bool finite(const double (&values)[N])
 {
@@ -229,7 +230,9 @@ struct Sdk {
         require((vr700 ? dream : old || live) && (uintptr_t(symbol)&1) &&
             (uintptr_t(symbol)&~uintptr_t(1))-base==factory_offset,"SDK identity mismatch");
         a081_controller_factory_fn factory; std::memcpy(&factory,&symbol,sizeof(factory));
+        event("controller_sdk_stage","factory_begin");
         object=factory(A081_HAND_BOTH,2); require(object,"SDK factory null");
+        event("controller_sdk_stage","factory_complete");
         auto *vt=*static_cast<const uintptr_t **>(object);
         require(uintptr_t(vt)==base+vtable_offset,"SDK vtable mismatch");
         const std::pair<unsigned,uintptr_t> entries[]={{0,vr700?0x395108u:old?0x384460u:0x374130u},{4,vr700?0x3951c4u:old?0x38451cu:0x3741ecu},
@@ -241,7 +244,10 @@ struct Sdk {
         std::memcpy(&images,vt+0x1c/4,sizeof(images)); std::memcpy(&pose,vt+0x34/4,sizeof(pose));
         a081_controller_initial_mode_fn mode,start;
         std::memcpy(&mode,vt+1,sizeof(mode)); std::memcpy(&start,vt,sizeof(start));
-        require(mode(object,0)==0 && start(object,0)==0,"SDK mode/start failed");
+        event("controller_sdk_stage","mode_begin");
+        require(mode(object,0)==0,"SDK mode failed");
+        event("controller_sdk_stage","start_begin");
+        require(start(object,0)==0,"SDK start failed");
         event("controller_sdk_stage","original_factory_mode0_start0_complete");
         // The singleton has no recovered destructor. Keep lib/object alive
         // until the bounded worker process exits, as the validated SDK probe.
@@ -548,7 +554,10 @@ public:
                 invalidate(side,"imu_receipt_expired");h.stale=true;
             }
             double p[3]{},q[4]{},motion[4][3]{};u64 t=a.boot;
-            const float confidence=sdk.pose(sdk.object,p,q,&t,motion[0],motion[1],motion[2],motion[3],side);
+            // An uninitialized SDK can wait for its first image while taking
+            // the pose lock. Keep radio/buttons and the shared camera alive
+            // before querying that pose; publish invalid pose meanwhile.
+            const float confidence=h.epoch_images ? sdk.pose(sdk.object,p,q,&t,motion[0],motion[1],motion[2],motion[3],side) : 0;
             // The stock JNI accepts initialized SDK poses at confidence >=0.1,
             // including inertial prediction between visual updates. GetPose
             // returns0 until InitEKF and after its own stale-IMU ClearState.
