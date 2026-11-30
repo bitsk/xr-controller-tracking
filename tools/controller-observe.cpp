@@ -29,11 +29,8 @@ int main(int argc, char **argv)
 {
     setvbuf(stdout, nullptr, _IOLBF, 0);
     const char *registry = getenv("VR_PATHREG_OVERRIDE");
-    const bool vr700 = identity("/etc/xr-rootfs-id", "vr700-openkylin-3.0-arm64") &&
-                       identity("/proc/device-tree/model", "iQIYI VR700 / Qiyu DREAM Pro");
-    const bool mix = identity("/proc/device-tree/model", "iQIYI Qiyu MIX (A081)") &&
-                     (identity("/etc/a081-rootfs-id", "a081-steamos-arm64") ||
-                      identity("/etc/xr-rootfs-id", "a081-openkylin-3.0-arm64"));
+    const bool vr700 = identity("/proc/device-tree/model", "iQIYI VR700 / Qiyu DREAM Pro");
+    const bool mix = identity("/proc/device-tree/model", "iQIYI Qiyu MIX (A081)");
     char *end = nullptr;
     long seconds = argc == 3 ? strtol(argv[2], &end, 10) : 0;
     if (argc != 3 || !end || *end || seconds < 1 || seconds > 600 || argv[1][0] != '/' ||

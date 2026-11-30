@@ -1,3 +1,9 @@
+xr-controller-tracking (0.1.17) unstable; urgency=medium
+
+  * Identify MIX and VR700 by board model in the read-only OpenVR observer.
+
+ -- bits <bigbits@hackx.cc>  Mon, 30 Nov 2026 22:23:51 +0800
+
 xr-controller-tracking (0.1.16) unstable; urgency=medium
 
   * Keep bounded phase references independently of SDK controller lock.
