@@ -48,9 +48,11 @@ namespace {
 using u64 = uint64_t;
 constexpr u64 ms = 1000000, max_age = 100 * ms;
 volatile sig_atomic_t stopping;
+volatile sig_atomic_t snapshot_requested;
 struct StartupCancelled {};
 bool detailed_logging = true;
 void stopped(int) { stopping = 1; }
+void request_snapshot(int) { snapshot_requested = 1; }
 
 struct sigaction previous_sigsegv;
 void fault_write(const char *text, size_t size)
@@ -442,6 +444,13 @@ public:
     }
     void frame(const a081_controller_frame_input &f,int fd,int radio_fd)
     {
+        if (snapshot_requested) {
+            snapshot_requested=0;
+            snapshot_counts_={};
+            snapshot_reference_hand_=2;
+            snapshot_reference_saved_=false;
+            event("controller_snapshot_begin","operator_requested");
+        }
         auto lease = fd >= 0 ? std::make_shared<Lease>(fd) : nullptr;
         const auto a=anchor();
         a081::stock::camera::StockY8Time stock_time{};
@@ -718,6 +727,7 @@ int main(int argc,char **argv)
     if (snapshot_directory && snapshot_directory[0]!='/') return 64;
     detailed_logging = seconds != 0;
     setvbuf(stdout,nullptr,_IOLBF,0);signal(SIGTERM,stopped);signal(SIGINT,stopped);signal(SIGPIPE,SIG_IGN);
+    if (snapshot_directory) signal(SIGUSR1,request_snapshot);
     install_fault_diagnostic();
     int server=-1,status=1;std::array<Client,4> clients{};
     try {
