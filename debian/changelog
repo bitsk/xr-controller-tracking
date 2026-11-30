@@ -1,3 +1,9 @@
+xr-controller-tracking (0.1.16) unstable; urgency=medium
+
+  * Keep bounded phase references independently of SDK controller lock.
+
+ -- bits <bigbits@hackx.cc>  Mon, 30 Nov 2026 16:43:17 +0800
+
 xr-controller-tracking (0.1.15) unstable; urgency=medium
 
   * Rearm bounded SDK image snapshots on SIGUSR1 during optical diagnosis.

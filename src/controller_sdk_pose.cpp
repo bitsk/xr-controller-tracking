@@ -447,6 +447,7 @@ public:
         if (snapshot_requested) {
             snapshot_requested=0;
             snapshot_counts_={};
+            diagnostic_phase_counts_={};
             snapshot_reference_hand_=2;
             snapshot_reference_saved_=false;
             event("controller_snapshot_begin","operator_requested");
@@ -475,6 +476,13 @@ public:
         if (lease) {
             for (unsigned i=0;i<2;++i)
                 require(u64(f.mosaic_offsets[i])+f.mosaic_bytes[i]<=lease->bytes,"mosaic outside memfd");
+        }
+        // Exposure diagnosis must not depend on the SDK already locking on a
+        // controller. Keep one real frame per phase, with truthful submission
+        // status, even while the radio is asleep or its clock is not ready.
+        if (!snapshot_directory_.empty() && lease && ++diagnostic_phase_counts_[f.ctrl_exposure_phase]==26) {
+            const std::string reference="phase"+std::to_string(f.ctrl_exposure_phase)+"-reference";
+            snapshot(f,lease->pixels(),f.ctrl_exposure_phase==0 ? 1 : 0,a.boot,false,reference.c_str());
         }
         // Native history chooses the real record nearest the exposure query.
         // Its measured epoch remains in the input for diagnostics. As in the
@@ -605,12 +613,13 @@ private:
     {
         return h.controls.pattern_known && (h.controls.head_power_state==3 || h.controls.head_power_state==4);
     }
-    void snapshot(const a081_controller_frame_input &f,const uint8_t *base,unsigned side,u64 received_boot,bool submitted=true)
+    void snapshot(const a081_controller_frame_input &f,const uint8_t *base,unsigned side,u64 received_boot,bool submitted=true,
+                  const char *reference=nullptr)
     {
         const auto group=submitted ? ++snapshot_counts_[side] : 1;
-        if (!submitted) snapshot_reference_saved_=true;
+        if (!submitted && !reference) snapshot_reference_saved_=true;
         const auto prefix=snapshot_directory_+(submitted ? "/hand"+std::to_string(side)+"-group"+std::to_string(group) :
-                                                               "/head-phase2-reference");
+                                                               "/"+std::string(reference ? reference : "head-phase2-reference"));
         for (unsigned slot=0;slot<4;++slot) {
             const auto path=prefix+"-slot"+std::to_string(slot)+".pgm";
             FILE *file=std::fopen(path.c_str(),"wb");
@@ -639,7 +648,7 @@ private:
             "\"accepted_imu_calls\":%llu,\"frame_received_boottime_ns\":%llu,\"imu_age_ns\":%llu,"
             "\"width\":640,\"height\":480,\"source_stride_bytes\":1280,\"slots\":[0,1,2,3]}\n",
             submitted ? side : 2,side,group,submitted ? "true" : "false",
-            submitted ? "successful_controller_sdk_input" : "head_phase2_reference",submitted ? "0" : "null",
+            submitted ? "successful_controller_sdk_input" : reference ? "exposure_phase_reference_not_submitted" : "head_phase2_reference",submitted ? "0" : "null",
             (unsigned long long)h.epoch_images,f.tracking_frame_id,f.ctrl_frame_id,
             f.ctrl_exposure_phase,(unsigned long long)f.ctrl_sensor_sequence,(unsigned long long)f.ctrl_sof_boottime_ns,
             (unsigned long long)f.ctrl_exposure_start_boottime_ns,(unsigned long long)f.ctrl_exposure_ns,
@@ -658,6 +667,7 @@ private:
     Sdk sdk;int output_fd;Anchor initial;bool candidate_profile;std::array<Hand,2> hands{};u64 session{},sequence{},timestamp_sequence{},last_transport{},next_status{},missing_hmd_frames{};
     std::string snapshot_directory_;
     std::array<unsigned,2> snapshot_counts_{};
+    std::array<unsigned,3> diagnostic_phase_counts_{};
     unsigned snapshot_reference_hand_{2};
     bool snapshot_reference_saved_{};
 };
