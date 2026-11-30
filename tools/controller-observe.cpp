@@ -29,13 +29,17 @@ int main(int argc, char **argv)
 {
     setvbuf(stdout, nullptr, _IOLBF, 0);
     const char *registry = getenv("VR_PATHREG_OVERRIDE");
+    const bool vr700 = identity("/etc/xr-rootfs-id", "vr700-openkylin-3.0-arm64") &&
+                       identity("/proc/device-tree/model", "iQIYI VR700 / Qiyu DREAM Pro");
+    const bool mix = identity("/proc/device-tree/model", "iQIYI Qiyu MIX (A081)") &&
+                     (identity("/etc/a081-rootfs-id", "a081-steamos-arm64") ||
+                      identity("/etc/xr-rootfs-id", "a081-openkylin-3.0-arm64"));
     char *end = nullptr;
     long seconds = argc == 3 ? strtol(argv[2], &end, 10) : 0;
     if (argc != 3 || !end || *end || seconds < 1 || seconds > 600 || argv[1][0] != '/' ||
         !registry || registry[0] != '/' || getuid() != 1000 || geteuid() != 1000 ||
-        !identity("/etc/a081-rootfs-id", "a081-steamos-arm64") ||
-        !identity("/proc/device-tree/model", "iQIYI Qiyu MIX (A081)")) {
-        fputs("Expected UID1000 A081 SteamOS, private VR_PATHREG_OVERRIDE, absolute libopenvr_api.so and seconds1..600\n", stderr);
+        (!mix && !vr700)) {
+        fputs("Expected UID1000 MIX/VR700 root, private VR_PATHREG_OVERRIDE, absolute libopenvr_api.so and seconds1..600\n", stderr);
         return 22;
     }
     alarm(unsigned(seconds) + 15);
@@ -52,8 +56,12 @@ int main(int argc, char **argv)
     auto finish = [&](int rc) { shutdown(); dlclose(lib); alarm(0); return rc; };
     auto *system = static_cast<vr::IVRSystem *>(get(vr::IVRSystem_Version, &error));
     if (!system || error) return finish(4);
-    const char *serials[2] = {"A081-STOCK-CONTROLLER-L", "A081-STOCK-CONTROLLER-R"};
+    const char *serials[2] = {vr700 ? "VR700-STOCK-CONTROLLER-L" : "A081-STOCK-CONTROLLER-L",
+                              vr700 ? "VR700-STOCK-CONTROLLER-R" : "A081-STOCK-CONTROLLER-R"};
     unsigned counts[2]{}, valid_counts[2]{}, missing_counts[2]{}, hmd_valid = 0;
+    unsigned input_counts[2]{};
+    uint64_t pressed[2]{};
+    float axis_max[2][vr::k_unControllerStateAxisCount]{};
     vr::TrackedDeviceIndex_t found[2] = {vr::k_unTrackedDeviceIndexInvalid, vr::k_unTrackedDeviceIndexInvalid};
     const int64_t start = now_ns();
     for (unsigned frame = 0; frame < unsigned(seconds) * 100; ++frame) {
@@ -85,6 +93,15 @@ int main(int argc, char **argv)
                         (hand ? vr::TrackedControllerRole_RightHand : vr::TrackedControllerRole_LeftHand);
             bool valid = p.bDeviceIsConnected && p.bPoseIsValid && p.eTrackingResult == vr::TrackingResult_Running_OK && finite && role;
             ++counts[hand]; valid_counts[hand] += valid;
+            vr::VRControllerState_t input{};
+            if (system->GetControllerState(id, &input, sizeof(input))) {
+                ++input_counts[hand];
+                pressed[hand] |= input.ulButtonPressed;
+                for (unsigned axis = 0; axis < vr::k_unControllerStateAxisCount; ++axis) {
+                    float value = std::fmax(std::fabs(input.rAxis[axis].x), std::fabs(input.rAxis[axis].y));
+                    if (std::isfinite(value)) axis_max[hand][axis] = std::fmax(axis_max[hand][axis], value);
+                }
+            }
             printf("{\"kind\":\"controller_pose\",\"monotonic_ns\":%lld,\"hand\":%u,\"device\":%u,\"present\":true,\"connected\":%s,\"valid\":%s,\"tracking\":%d,\"finite\":%s,\"correct_role\":%s,\"matrix\":[",
                    (long long)now, hand, id, p.bDeviceIsConnected ? "true" : "false", valid ? "true" : "false", p.eTrackingResult,
                    finite ? "true" : "false", role ? "true" : "false");
@@ -102,5 +119,12 @@ int main(int argc, char **argv)
     }
     printf("{\"kind\":\"controller_observation_end\",\"observed_seconds\":%.9f,\"samples_per_hand\":%ld,\"present\":[%u,%u],\"valid\":[%u,%u],\"missing\":[%u,%u],\"hmd_valid\":%u,\"physical_accuracy_verified\":false,\"observation_complete\":true}\n",
            double(now_ns()-start)/1e9, seconds*100, counts[0], counts[1], valid_counts[0], valid_counts[1], missing_counts[0], missing_counts[1], hmd_valid);
+    for (unsigned hand = 0; hand < 2; ++hand) {
+        printf("{\"kind\":\"controller_input_end\",\"hand\":%u,\"valid_samples\":%u,\"pressed_union\":%llu,\"axis_abs_max\":[",
+               hand, input_counts[hand], (unsigned long long)pressed[hand]);
+        for (unsigned axis = 0; axis < vr::k_unControllerStateAxisCount; ++axis)
+            printf("%s%.9g", axis ? "," : "", axis_max[hand][axis]);
+        puts("]}");
+    }
     return finish(0); // Observation completion is not controller acceptance.
 }

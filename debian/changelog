@@ -1,3 +1,9 @@
+xr-controller-tracking (0.1.14) unstable; urgency=medium
+
+  * Observe native OpenVR poses and input on MIX and VR700 installed roots.
+
+ -- bits <bigbits@hackx.cc>  Mon, 30 Nov 2026 15:45:49 +0800
+
 xr-controller-tracking (0.1.13) unstable; urgency=medium
 
   * Initialize shared camera input before querying controller poses.
